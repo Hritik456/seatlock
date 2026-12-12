@@ -37,6 +37,11 @@ export function parseCheckArgs(argv: string[]) {
   return { db: toDb(values.db) };
 }
 
+export function parseEventArgs(argv: string[]) {
+  const { values } = parseArgs({ args: argv, options: { event: { type: 'string', default: '1' } } });
+  return { eventId: toCount('event', values.event, 1_000_000) };
+}
+
 /** The seed creates fake users and can wipe the database, so APP_ENV must be set and must not be production. */
 export function assertSeedAllowed(appEnv: string | undefined): void {
   if (appEnv !== 'development' && appEnv !== 'test') {

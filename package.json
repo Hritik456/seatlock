@@ -3,14 +3,15 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.12" },
-  "workspaces": ["packages/core", "apps/api"],
+  "workspaces": ["packages/core", "apps/api", "apps/worker"],
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b && tsc -p tsconfig.tools.json",
     "test": "vitest run --project unit",
     "test:int": "vitest run --project int --no-file-parallelism",
     "seed": "tsx --env-file-if-exists=.env --conditions=source scripts/seed.ts",
-    "check-invariants": "tsx --env-file-if-exists=.env --conditions=source scripts/check-invariants.ts"
+    "check-invariants": "tsx --env-file-if-exists=.env --conditions=source scripts/check-invariants.ts",
+    "rebuild-redis": "tsx --env-file-if-exists=.env --conditions=source scripts/rebuild-redis.ts"
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.10",

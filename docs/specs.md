@@ -99,7 +99,7 @@ The "before" version needs a schema without the safety net, and it must stay rep
 | `hold:{event:42}:<seatId>` → bookingRef, `EX HOLD_TTL_SECONDS + 5` | seat hold. The 5 s grace makes Redis outlast the MySQL `expires_at` |
 | `hold:{event:42}:<seatId>` → `sold:<bookingRef>`, no TTL | seat sold, so requests for sold seats still stop at Redis |
 | `userseats:{event:42}:<userId>` ZSET (member = seatId, score = expiry ms, `+inf` once sold) | fast per-user limit |
-| `holdreq:{event:42}:<userId>:<Idempotency-Key>` → bookingRef + request hash, same TTL as the hold | hold retries |
+| `holdreq:{event:42}:<userId>:<Idempotency-Key>` → bookingRef + request hash. The hold's TTL at first, 24 h after COMMIT | hold retries, also after the hold has expired |
 | `rl:{userId}` | token bucket (e.g. 5 hold attempts/min) |
 | `wait:{event:42}` ZSET (score = `waitseq:{event:42}` INCR) · `admit:{event:42}:<userId>` EX 600 | waiting room + admission ticket |
 | channel `seats:{event:42}` | seat-change pub/sub |
@@ -109,43 +109,90 @@ The "before" version needs a schema without the safety net, and it must stay rep
 ### Hold algorithm
 
 0. **Validate before touching Redis:**
-   - session, `Idempotency-Key`, and 1–4 distinct seat ids
+   - session, 1–4 distinct seat ids, and an `Idempotency-Key` of 8–128 characters from `[A-Za-z0-9_-]` (otherwise 400)
    - `sale_opens_at` has passed (403 `SALE_NOT_OPEN`)
-   - every seat belongs to this event (400). Use a per-event seat list cached in the API process; it doesn't change after seeding.
-   - Generate the `bookingRef` (ULID).
+   - every seat belongs to this event (400). Use a per-event seat list cached in the API process. The seats don't change after seeding, but the cache is refreshed every 60 s, because `sale_opens_at` and `max_per_user` can.
+   - Generate the `bookingRef` (ULID) and start a monotonic timer.
 1. **Redis Lua (`holdSeats.lua`, atomic):**
    1. If `holdreq` exists, return `REPLAY` with its bookingRef and hash.
    2. Drop expired members from `userseats`. If the count plus the new seats is over `max_per_user`, return `LIMIT`.
    3. Check every seat key with `EXISTS`. If any exists, return `CONFLICT` with the list.
-   4. Otherwise SET the seat keys and `holdreq`, and add the seats to `userseats`.
+   4. Otherwise SET the seat keys and `holdreq`, and add the seats to `userseats`. All of them expire after `HOLD_TTL_SECONDS + 5`.
    - Because a Lua script runs as one step, no other request can get in between.
-2. **MySQL transaction (READ COMMITTED):**
+2. **MySQL transaction (READ COMMITTED, set explicitly for every transaction):**
    1. `SELECT id FROM users WHERE id=? FOR UPDATE`. This serialises one user's holds only.
-   2. Count the user's seats that are CONFIRMED, or PENDING with `expires_at > NOW(3)`, and check `max_per_user`.
-   3. **Expire stale bookings on these seats:** find PENDING bookings with `expires_at <= NOW(3)` that still own a requested seat, and run `expireBooking` on each (below).
-   4. `INSERT bookings(PENDING)`.
-   5. `UPDATE seats SET status='HELD', booking_id=?, held_until=? WHERE event_id=? AND id IN (...) AND status='AVAILABLE'`. **Require affected rows = number of seats.**
-   6. Insert `booking_seats`, then COMMIT.
-3. **If step 2 rolls back:** run `releaseSeats.lua` and return 409.
+   2. Look up `(user_id, idempotency_key)`. If it exists, this is a replay that Redis no longer knew about. It must come before the limit check: a user who holds 3 seats and retries would otherwise get `LIMIT_REACHED` instead of their own booking.
+   3. **Expire stale bookings.** Collect the PENDING bookings with `expires_at <= NOW(3)` that still own a requested seat, **and this user's own stale bookings in this event**. Lock them all in ascending id, then run `expireBooking` on each (below).
+   4. Count the user's active seats in this event and check `max_per_user`. Count every PENDING and CONFIRMED row, without looking at `expires_at`. A booking that goes stale between 2.3 and 2.4 then still counts.
+   5. **Check the elapsed time** since step 0. If it is over 10 s, or over half of `HOLD_TTL_SECONDS` if that is shorter, roll back and return 503. A much shorter hold is worse than a retry.
+   6. `INSERT bookings(PENDING)` with `expires_at = NOW(3) + HOLD_TTL_SECONDS - elapsed`. The amount is the `SUM(price_paise)` of the seats.
+   7. `UPDATE seats SET status='HELD', booking_id=?, held_until=? WHERE event_id=? AND id IN (...) AND status='AVAILABLE'`. **Require affected rows = number of seats.**
+   8. Insert `booking_seats`, then COMMIT.
+3. **After COMMIT:** set `holdreq` to 24 h, and release the Redis keys of the bookings that 2.3 expired. If Redis fails here, the client still gets its 201.
+4. **If step 2 does not commit:** run `releaseSeats.lua`, then answer as in "Hold outcomes".
 
-**Why step 2.3 exists:** if the hold only took over the expired seat row, the old booking would still be PENDING. Its `active_seat_id` would still be set, and V2's UNIQUE index would reject the new user. Expiring the old booking first clears it.
+**Why step 2.3 exists:** if the hold only took over the expired seat row, the old booking would still be PENDING. Its `active_seat_id` would still be set, and V2's UNIQUE index would reject the new user. The user's own stale bookings are included because otherwise one user could own 4 expired but unswept seats plus 4 new ones, and a late payment could confirm both.
 
-**`releaseSeats.lua` is compare-and-delete.** It deletes a seat key only if the value is still *my* bookingRef. A plain `DEL` could remove another user's hold if my request was slow and my key had already expired.
+**Why `expires_at` subtracts the elapsed time:** the Redis TTL starts at the Lua call, but the INSERT can wait for a DB connection or a lock. Without the subtraction, a wait of more than 5 s would let the Redis key lapse before the MySQL hold. The MySQL clock still decides expiry. The app only measures a duration.
 
-**If the COMMIT result is unknown** (the connection dropped), look the booking up by `public_id`. If that fails too, don't release. The TTL will free the keys.
+**Retries:** on a deadlock (1213) or a lock timeout (1205), send an explicit `ROLLBACK` and run the whole transaction again, up to 3 times. Error 1205 undoes only the statement, so without the `ROLLBACK` the old locks would stay. The timer is not reset, and the elapsed time is checked before every attempt. `innodb_lock_wait_timeout` is set to 3 s, or to the time that is left if that is shorter (minimum 1 s).
 
-**Replay:** the same key and same body return the original 201. The same key with a different body returns 422. If the first request is still running, return 409 `IN_PROGRESS` with `Retry-After`. If Redis lost the key, `UNIQUE(user_id, idempotency_key)` catches the duplicate in MySQL.
+**`releaseSeats.lua` is compare-and-delete.** It deletes a seat key, its `userseats` member and `holdreq` only if they still belong to *my* bookingRef. A plain `DEL` could remove another user's hold if my request was slow and my key had already expired.
+
+### Hold outcomes
+
+| Outcome | Response | Redis keys |
+|---|---|---|
+| Lua says `CONFLICT` or `LIMIT` | 409 `SEATS_UNAVAILABLE` with `conflicts`, or 409 `LIMIT_REACHED` | none were written |
+| MySQL finds a conflict or the limit | the same 409s | release seats, `userseats` members and `holdreq`, only if mine |
+| MySQL fails, the retries are used up, or the hold took too long | 503 with `Retry-After` | the same release, so a retry with the same key starts fresh instead of getting `IN_PROGRESS` |
+| COMMIT result unknown, the lookup finds the booking | 201 | keep |
+| COMMIT result unknown, the lookup finds no booking | 503 | the same release |
+| COMMIT result unknown, and **the lookup fails too** | 503 | **release nothing.** The hold may exist. The TTL frees the keys |
+| Redis is down, or the Lua result is unknown | 503 | try to release. Otherwise the TTL frees them |
+
+The lookup after an unknown COMMIT searches by `public_id`, but takes the user row lock first. That waits until the lost transaction has ended, so "no booking" is a safe answer.
+
+### Replay
+
+- Same key and same body: the original 201, also after the hold has expired (`expiresAt` is then in the past). One key never makes a second booking.
+- Same key, different body: 422 `IDEMPOTENCY_KEY_REUSED`. The request hash covers the event id and the sorted seat ids.
+- The first request is still running: 409 `IN_PROGRESS` with `Retry-After`.
+- **`holdreq` outlives the hold.** With the hold's own TTL, a late retry could get 409 because someone else now holds the seat. It gets 24 h only after COMMIT: if the API crashed before COMMIT with a 24 h key in place, retries would get `IN_PROGRESS` for a day. A replay and the expiry job write the 24 h key again, in case the API crashed right after COMMIT.
+- If Redis lost the key, step 2.2 finds the booking in MySQL. `UNIQUE(user_id, idempotency_key)` is the safety net behind it.
 
 ### `expireBooking(tx, bookingId)`: one function, used by the hold path and the expiry job
 
 1. `UPDATE bookings SET status='EXPIRED' WHERE id=? AND status='PENDING' AND expires_at <= NOW(3)`. If 0 rows were affected, stop.
 2. Set its `booking_seats` to EXPIRED.
 3. `UPDATE seats SET status='AVAILABLE', booking_id=NULL, held_until=NULL WHERE booking_id=? AND status='HELD'`.
-4. After COMMIT, run `releaseSeats.lua` with that booking's ref.
+4. After COMMIT, run `releaseSeats.lua` with that booking's ref. Keep `holdreq`, because late replays need it.
+
+The expiry job's schedule lives in Redis too. The worker writes it again every 60 s, so losing the Redis data can't stop expiry for good.
+
+### `rebuild-redis --event <id>`
+
+- **Seat and `userseats` keys:** from PENDING bookings that have not expired. It adds missing keys and fixes keys that disagree with MySQL. It leaves keys of seats that are AVAILABLE in MySQL alone, because they may belong to a hold that is still in flight.
+- **`holdreq`:** from `idempotency_key` and `request_hash` of every booking of the last 24 h, including expired ones. Without it, a user's retry would conflict with their own restored hold.
 
 ### Lock order
 
-Every transaction locks in this order: user → payment → bookings (ascending id) → booking_seats → seats (ascending id). Retry the whole transaction up to 3 times on deadlock (1213) or lock timeout (1205).
+Every transaction locks **existing rows** in this order: user → payment → bookings (ascending id) → booking_seats → seats (ascending id).
+
+Inserting new `booking_seats` rows is the exception: the hold path does it *after* the `UPDATE seats`. The insert takes a shared lock on the parent seat row because of the foreign key. If it came first, two requests for one seat could both get that shared lock and then deadlock when upgrading it (see ADR 0001).
+
+### Connection budget
+
+MySQL runs with `max_connections=200`.
+
+| Client | P2 | P4, naive on | P4, naive off |
+|---|---|---|---|
+| API | 2 pools × 50 = 100 | 3 replicas × 2 × 25 = 150 | 3 replicas × 50 = 150 |
+| Worker | 5 | 2 × 5 = 10 | 2 × 5 = 10 |
+| Scripts, tests, Flyway | about 25 | about 25 | about 25 |
+| **Total** | **130** | **185** | **185** |
+
+With P2's pool sizes, 3 replicas would need 300 connections for the API alone.
 
 ### State machine
 
@@ -204,7 +251,8 @@ Every transition is `UPDATE ... WHERE status = <expected>`, followed by an affec
 | Client retries checkout | The `payments` row returns the same order |
 | API crash while creating the Razorpay order | The row stays CREATING. A later retry looks the order up by receipt (= booking `public_id`) before creating one |
 | Redis down | Holds stop and return 503 "try again" (**fail closed**; a wrong booking is worse) |
-| Redis loses data | MySQL still rejects double bookings. `rebuild-redis` restores the hold, sold and user keys |
+| Redis loses data | MySQL still rejects double bookings. `rebuild-redis` restores the hold, sold, user and `holdreq` keys. The worker writes the expiry schedule again within 60 s |
+| MySQL fails during a hold | 503. The Redis keys are released, so the same key can be retried at once |
 | Worker crash | BullMQ redelivers; consumers dedup with `outbox_deliveries` |
 | Invalid FCM token | Delete it from `device_tokens` |
 

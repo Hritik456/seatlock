@@ -4,6 +4,7 @@ import { loadConfig, seedDatabase, signSession } from '@seatlock/core';
 import type { RowDataPacket } from '@seatlock/core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { testDatabaseUrl, testPool } from '../../../../test/support/db.js';
+import { testRedis, testRedisUrl } from '../../../../test/support/redis.js';
 import { createApp } from '../../src/app.js';
 
 const secret = 'test-secret-'.repeat(4);
@@ -14,13 +15,15 @@ const env = {
   NAIVE_DATABASE_URL: testDatabaseUrl('NAIVE_TEST_DATABASE_URL'),
   ENABLE_NAIVE: '1',
   NAIVE_DELAY_MS: '0',
+  REDIS_URL: testRedisUrl(),
 };
 const pool = testPool('TEST_DATABASE_URL');
 const naivePool = testPool('NAIVE_TEST_DATABASE_URL');
+const redis = testRedis();
 const servers: Server[] = [];
 
 async function start(overrides: Record<string, string> = {}): Promise<string> {
-  const app = createApp({ config: loadConfig({ ...env, ...overrides }), pool, naivePool });
+  const app = createApp({ config: loadConfig({ ...env, ...overrides }), pool, redis, naivePool });
   const server = app.listen(0, '127.0.0.1');
   servers.push(server);
   await new Promise((resolve) => server.once('listening', resolve));
@@ -52,6 +55,7 @@ beforeEach(async () => {
 });
 afterAll(async () => {
   for (const s of servers) s.close();
+  redis.disconnect();
   await Promise.all([pool.end(), naivePool.end()]);
 });
 

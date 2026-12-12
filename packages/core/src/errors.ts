@@ -5,6 +5,8 @@ export class HttpError extends Error {
     readonly code: string,
     message: string,
     readonly extra: Record<string, unknown> = {},
+    /** Seconds, sent as the Retry-After header. */
+    readonly retryAfter?: number,
   ) {
     super(message);
     this.name = 'HttpError';

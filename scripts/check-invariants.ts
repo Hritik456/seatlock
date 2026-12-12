@@ -1,5 +1,5 @@
 /**
- * Checks that no seat is oversold.
+ * Checks that no seat is oversold, that every seat agrees with its booking, and that no user is over the limit.
  * Usage: npm run check-invariants -- --db main|naive
  * Exit codes: 0 = clean, 1 = an invariant is violated, 2 = the check itself failed.
  * The separate code matters: without it, a lost DB connection would look like a proven oversell.
@@ -21,7 +21,7 @@ async function main(): Promise<number> {
     console.log(`oversold: ${report.oversold}`);
     for (const e of report.events) {
       console.log(
-        `event ${e.eventId}: inventory=${e.inventory} confirmed_rows=${e.confirmedRows} distinct_booked_seats=${e.distinctSeats}`,
+        `event ${e.eventId}: inventory=${e.inventory} confirmed_rows=${e.confirmedRows} distinct_booked_seats=${e.distinctSeats} held_seats=${e.heldSeats} pending_rows=${e.pendingRows}`,
       );
     }
     if (report.violations.length === 0) {

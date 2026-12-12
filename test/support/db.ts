@@ -12,8 +12,8 @@ export function testDatabaseUrl(variable: 'TEST_DATABASE_URL' | 'NAIVE_TEST_DATA
   return url;
 }
 
-export const testPool = (variable: Parameters<typeof testDatabaseUrl>[0]): Pool =>
-  createPool(testDatabaseUrl(variable), 5);
+export const testPool = (variable: Parameters<typeof testDatabaseUrl>[0], size = 5): Pool =>
+  createPool(testDatabaseUrl(variable), size);
 
 /** Books seats directly in SQL, without any check, as a broken application would. */
 export async function plantBooking(pool: Pool, userId: number, seatIds: number[], status: string): Promise<void> {
@@ -26,4 +26,10 @@ export async function plantBooking(pool: Pool, userId: number, seatIds: number[]
     'INSERT INTO booking_seats (booking_id, seat_id, status) SELECT id, seat, ? FROM bookings JOIN JSON_TABLE(?, "$[*]" COLUMNS (seat BIGINT PATH "$")) j WHERE public_id = ?',
     [status, JSON.stringify(seatIds), ref],
   );
+  if (status === 'EXPIRED') return;
+  await pool.query('UPDATE seats SET status = ?, booking_id = (SELECT id FROM bookings WHERE public_id = ?) WHERE id IN (?)', [
+    status === 'PENDING' ? 'HELD' : 'BOOKED',
+    ref,
+    seatIds,
+  ]);
 }

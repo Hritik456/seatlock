@@ -39,6 +39,7 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
   }
   if (res.headersSent) return next(err);
   const e = known ?? new HttpError(500, 'INTERNAL', 'Something went wrong');
+  if (e.retryAfter !== undefined) res.set('Retry-After', String(e.retryAfter));
   res.status(e.status).json({
     error: { code: e.code, message: e.message, request_id: res.locals.requestId },
     ...e.extra,

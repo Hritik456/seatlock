@@ -14,7 +14,7 @@ describe('checkInvariants', () => {
     await plantBooking(pool, 2, [3], 'CONFIRMED');
     expect(await checkInvariants(pool)).toEqual({
       oversold: 0,
-      events: [{ eventId: 1, inventory: 3, confirmedRows: 3, distinctSeats: 3 }],
+      events: [{ eventId: 1, inventory: 3, confirmedRows: 3, distinctSeats: 3, pendingRows: 0, heldSeats: 0 }],
       violations: [],
     });
   });
@@ -39,5 +39,24 @@ describe('checkInvariants', () => {
     await plantBooking(pool, 2, [1], 'PENDING');
     await plantBooking(pool, 3, [2], 'EXPIRED');
     expect((await checkInvariants(pool)).oversold).toBe(1);
+  });
+
+  it('finds seats whose status does not match their booking', async () => {
+    await plantBooking(pool, 1, [1], 'PENDING');
+    await plantBooking(pool, 2, [2], 'CONFIRMED');
+    expect(await checkInvariants(pool)).toMatchObject({ violations: [], events: [{ pendingRows: 1, heldSeats: 1 }] });
+
+    await pool.query("UPDATE seats SET status = 'AVAILABLE', booking_id = NULL WHERE id = 1"); // still has an active booking
+    await pool.query("UPDATE seats SET status = 'HELD' WHERE id = 2"); // the booking is CONFIRMED
+    await pool.query("UPDATE seats SET status = 'BOOKED' WHERE id = 3"); // has no booking at all
+    expect((await checkInvariants(pool)).violations).toEqual(['3 seat(s) whose status does not match their booking']);
+  });
+
+  it('finds a user with more seats than the event allows', async () => {
+    await pool.query('UPDATE events SET max_per_user = 2');
+    await plantBooking(pool, 1, [1, 2], 'CONFIRMED');
+    expect((await checkInvariants(pool)).violations).toEqual([]);
+    await plantBooking(pool, 1, [3], 'PENDING');
+    expect((await checkInvariants(pool)).violations).toEqual(['event 1: user 1 has 3 active seats, but the limit is 2']);
   });
 });

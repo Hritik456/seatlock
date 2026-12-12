@@ -16,6 +16,10 @@ x-flyway: &flyway
   mem_limit: 384m
   restart: "no"
 
+# The API and the worker are the same image with a different command.
+x-app-build: &app-build
+  context: .
+
 services:
   mysql:
     image: mysql:8.4
@@ -23,7 +27,7 @@ services:
       - mysqld
       - --default-time-zone=+00:00
       - --innodb-buffer-pool-size=512M
-      - --max-connections=200
+      - --max-connections=200 # shared by every pool: see "Connection budget" in docs/specs.md
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
       MYSQL_USER: seatlock
@@ -84,10 +88,9 @@ services:
       - migrate
 
   api:
-    image: seatlock-api:local
-    build:
-      context: .
-      dockerfile: apps/api/Dockerfile
+    image: seatlock-app:local
+    build: *app-build
+    command: ["node", "apps/api/dist/server.js"]
     environment:
       APP_ENV: ${APP_ENV:-development}
       PORT: "3000"
@@ -95,6 +98,8 @@ services:
       DATABASE_URL: mysql://seatlock:${MYSQL_PASSWORD}@mysql:3306/seatlock
       NAIVE_DATABASE_URL: mysql://seatlock:${MYSQL_PASSWORD}@mysql:3306/seatlock_naive
       DB_POOL_SIZE: ${DB_POOL_SIZE:-50}
+      REDIS_URL: redis://redis:6379/0
+      HOLD_TTL_SECONDS: ${HOLD_TTL_SECONDS:-300}
       ENABLE_NAIVE: ${ENABLE_NAIVE:-0}
       NAIVE_DELAY_MS: ${NAIVE_DELAY_MS:-20}
     depends_on:
@@ -104,6 +109,8 @@ services:
         condition: service_completed_successfully
       flyway-naive:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 5s
@@ -111,6 +118,25 @@ services:
       retries: 10
       start_period: 10s
     mem_limit: 512m
+
+  # Expires lapsed holds. Any number of workers can run at the same time.
+  worker:
+    image: seatlock-app:local
+    build: *app-build
+    command: ["node", "apps/worker/dist/worker.js"]
+    environment:
+      DATABASE_URL: mysql://seatlock:${MYSQL_PASSWORD}@mysql:3306/seatlock
+      DB_POOL_SIZE: ${WORKER_DB_POOL_SIZE:-5}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      mysql:
+        condition: service_healthy
+      flyway:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: on-failure
+    mem_limit: 256m
 
   caddy:
     image: caddy:2

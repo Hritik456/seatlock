@@ -36,7 +36,7 @@ The full design is in `docs/specs.md`. Read only the sections the current phase 
 - Every state change is a conditional `UPDATE ... WHERE status = <expected>` followed by an affected-row check. Never read-then-write. (The naive demo breaks this on purpose, in its own database.)
 - Redis is the hot-path gatekeeper. MySQL is the source of truth, and the `booking_seats.active_seat_id` UNIQUE index is the last safety net.
 - Delete a Redis hold key only if its value is still your own bookingRef (compare-and-delete in Lua).
-- Lock order: user → payment → bookings → booking_seats → seats, with ids ascending.
+- Lock order for existing rows: user → payment → bookings → booking_seats → seats, with ids ascending. Exception: the hold path inserts new `booking_seats` rows after it updates `seats`.
 - Never call Razorpay, email or FCM inside a DB transaction. Side effects go through `outbox_events`, then BullMQ.
 - The webhook's dedup row and its state change commit in the same transaction.
 - Redis keys for one event share the hash tag `{event:ID}`.
