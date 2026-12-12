@@ -27,7 +27,10 @@ function shutdown(): void {
     await Promise.all([pool.end(), naivePool?.end()]);
     process.exit(0);
   });
-  // Don't wait forever for a slow request. Docker sends SIGKILL after 10 s anyway.
+  // close() keeps waiting for connections that were opened but never sent a request, and Caddy leaves some
+  // of those behind after a spike. Give running requests 5 s, then drop whatever is left.
+  setTimeout(() => server.closeAllConnections(), 5000).unref();
+  // Last resort. Docker sends SIGKILL after 10 s anyway.
   setTimeout(() => process.exit(1), 8000).unref();
 }
 process.once('SIGTERM', shutdown);
