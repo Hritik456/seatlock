@@ -75,7 +75,15 @@ You need Docker and Node.js 22.
 `POST /naive/events/:id/book` reads the seat status, waits 20 ms, then writes the booking. The delay stands in for real
 work, such as a price check. Nothing stops a second request from reading "available" in between.
 
-<!-- NAIVE-RESULTS -->
+Measured with 100 seats, where every user asks for one seat at the same moment (median of 3 runs):
+
+| Users | Oversold, 20 ms delay | Oversold, no delay |
+|---|---|---|
+| 200 | **13** | **8** |
+| 2,000 | **340** | **30** |
+
+All 12 runs oversold, even without the delay. The exact counts vary between runs.
+[docs/results-naive.md](docs/results-naive.md) has every run, the setup and the limits of this test.
 
 To reproduce it:
 

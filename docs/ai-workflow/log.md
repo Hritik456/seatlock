@@ -4,7 +4,7 @@ After each phase, fill one row. The token and cost numbers come from `/cost` in 
 
 | Phase | Date | Sessions | Tokens (in / out) | Cost | Plan changes I made | Bugs I caught in review | Done-when passed? |
 |---|---|---|---|---|---|---|---|
-| P1 | | | | | | | |
+| P1 | 2026-12-12 | | | | Flyway exec-form commands, checked inside the databases. k6 SharedArray and expired-token stop. Exit code 2 for a failed check. 201s cross-checked against DB rows. Measure only on a clean commit | | Yes |
 | P2 | | | | | | | |
 | P3 | | | | | | | |
 | P4 | | | | | | | |
