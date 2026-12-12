@@ -32,7 +32,7 @@ for vus in ${VUS_LIST:-200 2000}; do
   for run in $(seq 1 "${RUNS:-3}"); do
     echo "##### control: naive, no delay, vus=$vus run=$run"
     npm run --silent seed -- --db naive --reset
-    docker compose run --rm -e VUS="$vus" k6 run --quiet /load/naive-oversell.js 2>&1 | grep -v 'Container '
+    docker compose run --rm -e VUS="$vus" k6 run --quiet /load/naive-oversell.js 2>&1 | grep -vE 'Container |level=warning'
     npm run --silent check-invariants -- --db naive || true
 
     echo "##### safe: vus=$vus run=$run"
@@ -42,7 +42,7 @@ for vus in ${VUS_LIST:-200 2000}; do
     locks_before=$(user_locks)
 
     docker compose run --rm -e VUS="$vus" k6 run --quiet /load/holds-contention.js >"$k6_out" 2>&1
-    grep -vE 'Container |unexpected status=' "$k6_out"
+    grep -vE 'Container |level=warning' "$k6_out"
 
     invariants=0
     npm run --silent check-invariants -- --db main || invariants=$?
@@ -55,7 +55,7 @@ for vus in ${VUS_LIST:-200 2000}; do
       echo "requests without a 201 or 409: $(tr ',' '\n' <<<"$users" | wc -l)," \
         "bookings of those users in MySQL: $(sql "SELECT COUNT(*) FROM seatlock.bookings WHERE user_id IN ($users)")"
       echo "caddy errors:"
-      caddy_errors | tail -n "+$((caddy_before + 1))" | grep -oE '"msg":"[^"]*"' | sed -E 's/[0-9.]+:[0-9]+/IP/g' | sort | uniq -c
+      caddy_errors | tail -n "+$((caddy_before + 1))" | grep -oE '"msg":"[^"]*"' | sed -E 's/[0-9.]+:[0-9]+/IP/g' | sort | uniq -c || true
     fi
     echo "redis: hold keys=$(docker compose exec -T redis redis-cli --scan --pattern 'hold:{event:1}:*' | wc -l)"
     echo "mysql: user locks taken=$(($(user_locks) - locks_before))"
@@ -70,5 +70,11 @@ for vus in ${VUS_LIST:-200 2000}; do
       console.log("api log:", JSON.stringify(outcomes));
       console.log(`of ${rows.length} hold requests, ${rows.filter((r) => r.tx_attempts > 0).length} reached MySQL`,
         `(${rows.reduce((n, r) => n + r.tx_attempts, 0)} transactions)`);'
+
+    if [ "$(docker compose ps --status running --services | grep -cE '^(mysql|redis|api|worker|caddy)$')" != 5 ]; then
+      echo "A container stopped during this run, so the run does not count:"
+      docker compose ps -a --format '{{.Service}} {{.Status}}'
+      exit 1
+    fi
   done
 done
