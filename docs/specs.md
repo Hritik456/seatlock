@@ -62,7 +62,7 @@ flowchart LR
 | users | V1 | id, name, email NULL (contact only, **not unique and never used to log in**) |
 | events | V1 | id, name, starts_at, sale_opens_at, max_per_user TINYINT DEFAULT 4 |
 | seats | V1 | id, event_id, seat_no, **price_paise INT**, status ENUM(AVAILABLE, HELD, BOOKED), booking_id NULL, held_until NULL; UNIQUE(event_id, seat_no); INDEX(event_id, status) |
-| bookings | V1 | id, **public_id CHAR(26) UNIQUE** (a ULID, the `bookingRef`), user_id, event_id, status ENUM(PENDING, CONFIRMED, EXPIRED, RECONCILIATION_PENDING), amount_paise, idempotency_key NULL, request_hash NULL, expires_at; **UNIQUE(user_id, idempotency_key)**; INDEX(status, expires_at) |
+| bookings | V1 | id, **public_id CHAR(26) UNIQUE** (a ULID, the `bookingRef`), user_id, event_id, status ENUM(PENDING, CONFIRMED, EXPIRED, RECONCILIATION_PENDING), amount_paise, idempotency_key NULL, request_hash NULL, expires_at NOT NULL; **UNIQUE(user_id, idempotency_key)**; INDEX(status, expires_at) |
 | booking_seats | V1 | PK(booking_id, seat_id), status (copy of the booking status), `active_seat_id` **GENERATED ALWAYS AS (IF(status IN ('PENDING','CONFIRMED'), seat_id, NULL)) STORED** |
 | booking_seats | **V2** | adds **UNIQUE(active_seat_id)** |
 | payments | V3 | id, booking_id UNIQUE (one order per booking), user_id, idempotency_key, request_hash, razorpay_order_id UNIQUE NULL, razorpay_payment_id UNIQUE NULL, status ENUM(CREATING, CREATED, CAPTURED, REFUND_PENDING, REFUNDED), amount_paise, updated_at; UNIQUE(user_id, idempotency_key) |
@@ -82,12 +82,14 @@ flowchart LR
 The "before" version needs a schema without the safety net, and it must stay reproducible after V2 exists.
 
 - The database `seatlock_naive` is migrated by Flyway with `target=1`, so it never gets V2.
+- `seatlock_naive_test` is also kept at `target=1`. The invariant test plants a double booking there, because `seatlock_test` rejects that row once V2 exists.
 - The naive route uses only `NAIVE_DATABASE_URL`. It exists only when `ENABLE_NAIVE=1`, and the config refuses that flag when `APP_ENV=production`.
 
 ### Sessions
 
-- `POST /auth/guest {name, email?}` always creates a **new** user and returns a signed token (HS256, 24 h). An email never logs anyone into an existing user.
-- The browser gets it as an httpOnly, SameSite=Lax cookie. Scripts and load tests send the same token as `Authorization: Bearer`.
+- `POST /auth/guest {name, email?}` always creates a **new** user and a signed token (HS256, 24 h). An email never logs anyone into an existing user.
+- The token is sent only as an httpOnly, SameSite=Lax cookie (also `Secure` in production). It is never in the response body, which is `{id, name, expiresAt}`, so page JavaScript can't read it.
+- Scripts and load tests send a token as `Authorization: Bearer`. They get it from the seed script.
 - The seed script creates test users and writes their tokens to `load/.tokens.json` (gitignored).
 
 ### Redis keys (use the `{event:ID}` hash tag so a cluster keeps one event's keys on one shard)
@@ -161,7 +163,7 @@ Every transition is `UPDATE ... WHERE status = <expected>`, followed by an affec
 
 | Method + route | Notes |
 |---|---|
-| `POST /auth/guest` body `{name, email?}` | creates a guest user and a session |
+| `POST /auth/guest` body `{name, email?}` | creates a guest user. 201 `{id, name, expiresAt}`, with the session token in the cookie only |
 | `GET /events/:id` · `GET /events/:id/seats` | seat map with `{id, seatNo, pricePaise, status}` per seat. From P4: a Redis-cached snapshot plus live deltas over the socket |
 | `POST /events/:id/waitroom/join` · `GET /events/:id/waitroom/position` | returns position, or `admitted` once admitted |
 | `POST /events/:id/holds` header `Idempotency-Key`, body `{seatIds}` | 201 `{bookingId, expiresAt, amountPaise}` (`bookingId` is the `public_id`), 409 `{conflicts}`, 403 `SALE_NOT_OPEN`, 409 `LIMIT_REACHED`. From P4 it also needs admission and the rate limit |

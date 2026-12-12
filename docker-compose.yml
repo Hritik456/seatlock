@@ -1,0 +1,137 @@
+name: seatlock
+
+# Flyway commands use the list form on purpose. As one string, the "&" in the JDBC URL can get split,
+# and Flyway then prints its usage text and exits 0 without migrating anything.
+x-flyway: &flyway
+  image: flyway/flyway:11
+  environment:
+    FLYWAY_USER: seatlock
+    FLYWAY_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+    FLYWAY_CONNECT_RETRIES: "10"
+  volumes:
+    - ./db/migrations:/flyway/sql:ro
+  depends_on:
+    mysql:
+      condition: service_healthy
+  mem_limit: 384m
+  restart: "no"
+
+services:
+  mysql:
+    image: mysql:8.4
+    command:
+      - mysqld
+      - --default-time-zone=+00:00
+      - --innodb-buffer-pool-size=512M
+      - --max-connections=200
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_USER: seatlock
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:3307:3306"
+    healthcheck:
+      # 127.0.0.1 forces TCP. The temporary server used during first-time init has no TCP, so it can't look healthy.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    mem_limit: 1536m
+
+  redis:
+    image: redis:8.4
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 256m
+
+  flyway:
+    <<: *flyway
+    command:
+      - -url=jdbc:mysql://mysql:3306/seatlock?allowPublicKeyRetrieval=true&useSSL=false
+      - migrate
+
+  flyway-test:
+    <<: *flyway
+    command:
+      - -url=jdbc:mysql://mysql:3306/seatlock_test?allowPublicKeyRetrieval=true&useSSL=false
+      - migrate
+
+  # target=1 keeps V2's UNIQUE index out, so the naive demo stays reproducible.
+  flyway-naive:
+    <<: *flyway
+    command:
+      - -url=jdbc:mysql://mysql:3306/seatlock_naive?allowPublicKeyRetrieval=true&useSSL=false
+      - -target=1
+      - migrate
+
+  flyway-naive-test:
+    <<: *flyway
+    command:
+      - -url=jdbc:mysql://mysql:3306/seatlock_naive_test?allowPublicKeyRetrieval=true&useSSL=false
+      - -target=1
+      - migrate
+
+  api:
+    image: seatlock-api:local
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      PORT: "3000"
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env}
+      DATABASE_URL: mysql://seatlock:${MYSQL_PASSWORD}@mysql:3306/seatlock
+      NAIVE_DATABASE_URL: mysql://seatlock:${MYSQL_PASSWORD}@mysql:3306/seatlock_naive
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-50}
+      ENABLE_NAIVE: ${ENABLE_NAIVE:-0}
+      NAIVE_DELAY_MS: ${NAIVE_DELAY_MS:-20}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      flyway:
+        condition: service_completed_successfully
+      flyway-naive:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    mem_limit: 512m
+
+  caddy:
+    image: caddy:2
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "127.0.0.1:8100:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 128m
+
+  k6:
+    image: grafana/k6:latest
+    profiles: ["load"]
+    environment:
+      BASE_URL: http://caddy
+    volumes:
+      - ./load:/load:ro
+    mem_limit: 1536m
+
+volumes:
+  mysql-data:
+  redis-data:

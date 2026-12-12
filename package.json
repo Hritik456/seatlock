@@ -1,0 +1,23 @@
+{
+  "name": "seatlock",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.12" },
+  "workspaces": ["packages/core", "apps/api"],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b && tsc -p tsconfig.tools.json",
+    "test": "vitest run --project unit",
+    "test:int": "vitest run --project int --no-file-parallelism",
+    "seed": "tsx --env-file-if-exists=.env --conditions=source scripts/seed.ts",
+    "check-invariants": "tsx --env-file-if-exists=.env --conditions=source scripts/check-invariants.ts"
+  },
+  "devDependencies": {
+    "@types/cookie-parser": "^1.4.10",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
