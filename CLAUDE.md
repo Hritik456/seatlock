@@ -21,7 +21,7 @@ The full design is in `docs/specs.md`. Read only the sections the current phase 
 - `packages/core`: config, DB pool, Redis client, Lua scripts and booking logic shared by api and worker
 - `db/migrations`, `load/`, `docs/`, `scripts/`
 
-## Local ports (PageCite and Auro use the defaults)
+## Local ports (my other local projects use the defaults)
 - Caddy 8100 · MySQL 3307 · Redis 6380 · Mailpit 8025
 
 ## Commands

@@ -10,7 +10,7 @@ Run this once, with the model on **Sonnet**.
 
 ```
 We are starting the project <DocMind | FlashSale | LLM Gateway>.
-Source folder: "C:\Users\hriti\OneDrive - IIT Kanpur\Desktop\Resume projects\prompts\<docmind|flashsale|llm-gateway>"
+Source folder: "<docs folder>\<docmind|flashsale|llm-gateway>"
 
 Set up this repo:
 1. Copy CLAUDE.md → ./CLAUDE.md, specs.md → ./docs/specs.md, phases/* → ./docs/ai-workflow/phases/,

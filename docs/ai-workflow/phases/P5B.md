@@ -8,7 +8,7 @@ Put SeatLock on a public HTTPS URL, deployed by GitHub Actions, with a demo that
 ## Read these files
 - `CLAUDE.md`
 - `docker-compose.yml`, the Caddyfile and `docs/results.md`
-- PageCite's deploy as a reference (read only): `C:\Users\hriti\dev\pagecite\deploy`, its `docker-compose.prod.yml` and its `.github/workflows`
+- PageCite's deploy as a reference (read only): `<pagecite repo>/deploy`, its `docker-compose.prod.yml` and its `.github/workflows`
 
 ## Constraints
 - **Reuse PageCite's deploy pattern:** images on GHCR, deploy through SSM with OIDC, no port 22, no long-lived AWS keys in GitHub.
